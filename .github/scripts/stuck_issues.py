@@ -3,7 +3,8 @@
 An issue is stuck when it's at a working stage (Build or Test) and nothing has
 happened on it (a comment, commit reference, label, stage or other change) for --days days
 (default 7), so nothing in the workflow is moving it (lvlup-labs/lvluplabs_operations#419).
-Issues that wait on purpose are left alone: labelled blocked or manual, a recurring task already
+Issues that wait on purpose are left alone: labelled blocked, manual or live-session (waiting for a
+live session with the owner, lvlup-labs/lvluplabs_operations#510), a recurring task already
 labelled overdue (the recurring tasks check told the owner), or with a Start date
 after today. Triage, Backlog, Question, Review and Done aren't working stages.
 
@@ -47,6 +48,8 @@ STUCK_COLOUR = "d93f0b"
 STUCK_DESCRIPTION = "No activity at a working stage - moved to Question for the owner"
 BLOCKED_LABEL = "blocked"
 MANUAL_LABEL = "manual"
+# As queue.py: a step only a live session with the owner can do (lvlup-labs/lvluplabs_operations#510)
+LIVE_LABEL = "live-session"
 REVIEW_LABEL = "needs-review"
 RECURRING_LABEL = "recurring"
 OVERDUE_LABEL = "overdue"
@@ -97,7 +100,8 @@ class GitHub:
         try:
             out = self.gh(["api", f"repos/{{owner}}/{{repo}}/issues/{number}/issue-field-values"])
         except RuntimeError as error:
-            if "404" in str(error) or "Not Found" in str(error):
+            # The error begins with the call, which holds the issue's number: look for "HTTP 404"
+            if "HTTP 404" in str(error):
                 return None
             raise
         values = {}
@@ -152,6 +156,8 @@ def waits_on_purpose(issue, fields, today):
         return "blocked"
     if MANUAL_LABEL in labels:
         return "manual"
+    if LIVE_LABEL in labels:
+        return "live session"
     if OVERDUE_LABEL in labels and RECURRING_LABEL in labels:
         # The recurring tasks check has told the owner already (lvluplabs_operations#420)
         return "overdue recurring task"
@@ -257,7 +263,7 @@ def to_question(number, fields, labels, field_id, github):
                        "-f", f"issue_field_values[][value]={QUESTION}"],
                       f"set Stage on #{number} to {QUESTION}")
     except RuntimeError as error:
-        if any(code in str(error) for code in ("401", "403", "404")):
+        if any(code in str(error) for code in ("HTTP 401", "HTTP 403", "HTTP 404")):
             raise
         # The field has no Question option yet: Review with blocked reads as Question
         github.change(["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/issue-field-values",

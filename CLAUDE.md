@@ -17,7 +17,7 @@ The Bardon Scout Group website: a Hugo static site with Sveltia CMS, hosted on N
 | Branch | Deployed to | Use |
 |---|---|---|
 | `dev` | https://dev--bardon-scouts-website.netlify.app/ | All work. Every push deploys here. |
-| `master` | https://bardonscouts.org.au/ | Production. Publish by merging `dev` into `master`. |
+| `master` | https://bardonscouts.org.au/ | Production. Publish by merging `dev` into `master`. The one other change to `master` from Claude is the plugin's `automations.py sync`, which merges its own pull request of shared automation files only, each byte for byte the plugin's copy, so GitHub runs the current copy without waiting for a release (lvlup-labs/lvluplabs_operations#532). |
 
 - **Sveltia CMS saves to `master`** (`static/admin/config.yml`, editorial workflow: draft, review, ready). Leaders' CMS edits go to production without passing through `dev`, so `master` can have content changes that `dev` doesn't. Pull `master` into `dev` before large content changes to avoid conflicts.
 - Netlify builds with `hugo --gc --minify` on **Hugo 0.128.2** (`netlify.toml`). Don't use Hugo features newer than that.

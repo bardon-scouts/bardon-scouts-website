@@ -129,7 +129,7 @@ class GitHub:
         try:
             access = json.loads(self.gh(["api", f"repos/{{owner}}/{{repo}}/collaborators/{user}/permission"]))
         except RuntimeError as error:
-            if "404" in str(error):
+            if "HTTP 404" in str(error):
                 return False
             raise
         return access.get("permission") in WRITE_ACCESS
