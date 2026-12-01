@@ -1,15 +1,34 @@
 """Open or reopen issues for recurring tasks that are due today.
 
 Reads .github/recurring-tasks.yml. For each task due today (Brisbane time):
-- no issue yet: create one with the task's labels plus `recurring`
-- issue closed: reopen it, reset its labels (and its Stage to Build, where it has one) and
-  comment that it's due again
+- no issue yet: create one with the task's labels plus `recurring`, and set its Stage to the
+  task's `stage` where it gives one other than Build
+- issue closed: reopen it, reset its labels (and its Stage to the task's `stage`, else Build,
+  where it has one) and comment that it's due again
 - issue open: leave it, so a missed occurrence is only done once
 
 GitHub's issue list shows a new issue only after a few seconds, so after creating issues the
 script waits until they're listed. A run started after this one ends then finds them.
 
-Usage: python recurring_tasks.py [--dry-run] [--date YYYY-MM-DD] [--tasks FILE]
+Then, every day, it checks each task was done on time (lvlup-labs/lvluplabs_operations#420).
+A task's issue that is still open at a working stage once the grace period after its due date
+has passed (daily: when it falls due again; weekly: 1 day; every few weeks and monthly: 3 days;
+quarterly and yearly: 7 days) is overdue: it gets the `overdue` label and one comment that @mentions the
+people in the task list's `notify` (else the Company Director), naming the task, project,
+owning role, due date and what's missing. Done means closed, or handed to the owner (Stage
+Review, Question or Done, or the needs-review label). The label comes off once it's done, and
+a reopened issue starts without it. A notice already posted for the occurrence (found by its
+mark) isn't posted again. A paused project (`paused` in .claude/lvlup-workflow.json) is
+reported as paused, not overdue. A check that fails is reported and the others still run; the
+run then exits with an error.
+
+A task's `stage` (such as Question, for a task that goes to the owner first,
+lvlup-labs/lvluplabs_operations#429) needs the Stage issue field. The run's token can't list the
+organisation's fields, so the field's id is given in STAGE_FIELD_ID, as a new issue has no Stage
+to read it from.
+
+Usage: python recurring_tasks.py [--dry-run] [--date YYYY-MM-DD] [--tasks FILE] [--repo OWNER/NAME]
+                                 [--config FILE]
 
 Shared by the lvlup-workflow plugin, which keeps each project's copy up to date.
 Change it in the plugin, not in a project.
@@ -19,6 +38,8 @@ import argparse
 import calendar
 import datetime
 import json
+import os
+import re
 import subprocess
 import sys
 import time
@@ -27,15 +48,80 @@ BRISBANE = datetime.timezone(datetime.timedelta(hours=10))  # no daylight saving
 WAIT_SECONDS = 60
 WAIT_INTERVAL = 3
 LABEL = "recurring"
-RESET_LABELS = ("needs-review", "blocked")
+OVERDUE_LABEL = "overdue"
+OVERDUE_COLOUR = "B60205"
+OVERDUE_DESCRIPTION = "Past its target date, or a recurring task not done on time"
+# live-session too: a step the last occurrence waited on isn't the next one's (lvlup-labs/lvluplabs_operations#510)
+RESET_LABELS = ("needs-review", "blocked", OVERDUE_LABEL, "live-session")
+# Days after the due date before an open task is overdue. A daily task is overdue when it
+# falls due again with its issue still open.
+GRACE_DAYS = {"daily": 1, "weekly": 1, "monthly": 3, "quarterly": 7, "yearly": 7}
+WEEKS_GRACE_DAYS = 3  # every few weeks: as monthly
+MAX_WEEKS = 52  # within the look back for the last due date
+LOOK_BACK_DAYS = 400  # enough to find a yearly task's last due date
+HANDED_OVER = ("Review", "Question", "Done")
+REVIEW_LABEL = "needs-review"
+MANUAL_LABEL = "manual"
+CONFIG_FILE = os.path.join(".claude", "lvlup-workflow.json")
+# As queue.py: a role with its own label takes the Build issues with that label
+ROLE_LABELS = {"designer": "design", "test-manager": "testing", "change-manager": "user-docs"}
+ROLE_STAGES = {"tester": "Test"}
+DEFAULT_ROLES = ["app-builder"]
+OVERDUE_MARK = "<!-- recurring-task-overdue -->"
+# Who an overdue notice @mentions where the task list has no `notify`: the Company Director.
+# The notice is posted by the Actions bot, so it notifies them (a comment Claude posts as their
+# own account wouldn't).
+DEFAULT_NOTIFY = ["anthoneyrimmer"]
+COMMENTS_READ = 30
+LATEST_COMMENTS_QUERY = ("query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo)"
+                         "{issue(number:$n){comments(last:%d){nodes{body}}}}}" % COMMENTS_READ)
 STAGE_FIELD = "Stage"
 WORK_STAGE = "Build"
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 QUARTER_MONTHS = (1, 4, 7, 10)
+# The reopening comment ends with queue.py's mark, so the queue doesn't read it as the owner's
+# feedback, and starts with DUE_AGAIN, so the queue knows a new occurrence began there
+# (lvlup-labs/lvluplabs_operations#410). Both are the same as queue.py's.
+CLAUDE_MARK = "<!-- lvlup-workflow: posted by Claude -->"
+DUE_AGAIN = "Due again on"
 
 
 def marker(task_id):
     return f"<!-- recurring-task: {task_id} -->"
+
+
+def every_weeks(task):
+    """The number of weeks in an "every: 4 weeks" schedule, or None for another schedule."""
+    match = re.fullmatch(r"(\d+) weeks", str(task["every"]))
+    if not match:
+        return None
+    weeks = int(match.group(1))
+    if not 2 <= weeks <= MAX_WEEKS:
+        raise ValueError(f"task {task['id']}: 'every' must be 2 to {MAX_WEEKS} weeks (1 is 'weekly')")
+    return weeks
+
+
+def grace_days(task):
+    return WEEKS_GRACE_DAYS if every_weeks(task) else GRACE_DAYS[task["every"]]
+
+
+def weekday(task):
+    """The task's `day` as a number, Monday 0."""
+    name = str(task["day"]).lower()
+    if name not in WEEKDAYS:
+        raise ValueError(f"task {task['id']}: 'day' must be a weekday (monday to sunday)")
+    return WEEKDAYS.index(name)
+
+
+def first_due(task):
+    """The first due date of a task due every few weeks: its `day`, on or after its `start`."""
+    if "start" not in task:
+        raise ValueError(f"task {task['id']}: '{task['every']}' needs a 'start'")
+    try:
+        start = datetime.date.fromisoformat(str(task["start"]))
+    except ValueError:
+        raise ValueError(f"task {task['id']}: 'start' must be a date (YYYY-MM-DD)") from None
+    return start + datetime.timedelta(days=(weekday(task) - start.weekday()) % 7)
 
 
 def is_due(task, day):
@@ -46,7 +132,11 @@ def is_due(task, day):
     if "day" not in task:
         raise ValueError(f"task {task['id']}: '{every}' needs a 'day'")
     if every == "weekly":
-        return day.weekday() == WEEKDAYS.index(str(task["day"]).lower())
+        return day.weekday() == weekday(task)
+    weeks = every_weeks(task)
+    if weeks:
+        since = (day - first_due(task)).days
+        return since >= 0 and since % (7 * weeks) == 0
     if every in ("monthly", "quarterly", "yearly"):
         if every == "quarterly" and day.month not in QUARTER_MONTHS:
             return False
@@ -73,30 +163,81 @@ def run_gh(args):
 class GitHub:
     """The issue actions the script needs, through the gh CLI."""
 
-    def __init__(self, gh=run_gh, dry_run=False):
+    def __init__(self, gh=run_gh, dry_run=False, field_id=None):
         self.gh = gh
         self.dry_run = dry_run
+        self.field_id = field_id  # the Stage field's id, for an issue with no Stage yet
 
     def recurring_issues(self):
         out = self.gh(["issue", "list", "--state", "all", "--label", LABEL, "--limit", "1000",
-                       "--json", "number,state,body,labels"])
+                       "--json", "number,title,state,body,labels,createdAt"])
         return json.loads(out)
 
+    def occurrence(self, issue, task, today):
+        """(opened, notified) for the issue's current occurrence, or None if its comments can't
+        be read (the task is then checked again tomorrow, rather than misread).
+
+        opened: the day (Brisbane) it was opened for this occurrence, the date in its latest
+        "Due again on" comment, else the day it was created. Where that comment may be older
+        than the comments read, the task's last due date is used if it's later.
+        notified: an overdue notice was posted since then, so it isn't posted again even where
+        the label was taken off (handed over and back, or by hand).
+        """
+        try:
+            out = self.gh(["api", "graphql", "-f", "query=" + LATEST_COMMENTS_QUERY,
+                           "-F", "owner={owner}", "-F", "repo={repo}", "-F", f"n={issue['number']}"])
+            nodes = json.loads(out)["data"]["repository"]["issue"]["comments"]["nodes"]
+        except (RuntimeError, ValueError, KeyError, TypeError) as error:
+            print(f"warning: couldn't read the comments on #{issue['number']}, checked tomorrow: {error}")
+            return None
+        opened, notified = None, False
+        for node in nodes:
+            body = node.get("body") or ""
+            if body.startswith(DUE_AGAIN):
+                try:
+                    opened = datetime.date.fromisoformat(body[len(DUE_AGAIN):].strip()[:10])
+                    notified = False
+                except ValueError:
+                    pass
+            elif OVERDUE_MARK in body:
+                notified = True
+        if opened is None:
+            created = issue.get("createdAt")
+            if created:
+                opened = datetime.datetime.fromisoformat(created.replace("Z", "+00:00")).astimezone(BRISBANE).date()
+            if len(nodes) >= COMMENTS_READ:
+                due = last_due(task, today)
+                if due and (opened is None or due > opened):
+                    opened = due
+        return (opened, notified) if opened else None
+
     def change(self, args, summary):
+        """Make the change (only print it in a dry run). Returns gh's output, None in a dry run."""
         print(("[dry run] " if self.dry_run else "") + summary)
         if not self.dry_run:
-            self.gh(args)
+            return self.gh(args)
+        return None
+
+    def set_stage(self, number, field_id, name, was=None):
+        self.change(["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/issue-field-values",
+                     "-F", f"issue_field_values[][field_id]={field_id}",
+                     "-f", f"issue_field_values[][value]={name}"],
+                    f"set Stage on #{number} to {name}" + (f" (was {was})" if was else ""))
 
     def stage(self, number):
         """(field id, stage) for the issue's Stage, or None if it has none.
 
         The run's token can't list the organisation's fields, so the field's id comes from the
-        issue. Repositories without issue fields (personal accounts) return 404: no Stage.
+        issue. Repositories without issue fields (personal accounts) return 404: no Stage. Any other
+        failure is raised, so a task isn't reopened at the Stage it was closed with.
         """
         try:
             out = self.gh(["api", f"repos/{{owner}}/{{repo}}/issues/{number}/issue-field-values"])
-        except RuntimeError:
-            return None
+        except RuntimeError as error:
+            # The error begins with the call, which holds the issue's number: look for "HTTP 404"
+            if "HTTP 404" in str(error):
+                return None
+            raise
         for value in json.loads(out or "[]"):
             if value.get("issue_field_name") == STAGE_FIELD:
                 option = value.get("single_select_option") or {}
@@ -125,6 +266,19 @@ class GitHub:
                      "--description", "Opened by the recurring tasks workflow"],
                     f"ensure label '{LABEL}' exists")
 
+    def ensure_overdue_label(self):
+        """Create the overdue label if it's missing. An existing one (the overdue issues
+        automation's, in some projects) is left as it is."""
+        if self.dry_run:
+            print(f"[dry run] ensure label '{OVERDUE_LABEL}' exists")
+            return
+        try:
+            self.gh(["label", "create", OVERDUE_LABEL, "--color", OVERDUE_COLOUR,
+                     "--description", OVERDUE_DESCRIPTION])
+        except RuntimeError as error:
+            if "already exists" not in str(error):
+                raise
+
 
 def find_issue(issues, task_id):
     for issue in issues:
@@ -133,23 +287,53 @@ def find_issue(issues, task_id):
     return None
 
 
+def task_stage(task):
+    """The Stage the task's issue opens at: its `stage`, else Build."""
+    stage = task.get("stage")
+    if stage is None:
+        return WORK_STAGE
+    if not isinstance(stage, str) or not stage.strip():
+        raise ValueError(f"task {task['id']}: 'stage' must be a Stage's name, such as Question")
+    return stage.strip()
+
+
 def handle(task, day, issues, github):
     """Take the action for one task. Returns what was done."""
     if not is_due(task, day):
         return "not due"
     labels = list(task.get("labels", [])) + [LABEL]
+    target = task_stage(task)
+    if target != WORK_STAGE and not github.field_id:
+        # Checked before any change, so the issue isn't opened at Build instead
+        raise RuntimeError(f"'stage: {target}' needs the Stage field's id (STAGE_FIELD_ID)")
     issue = find_issue(issues, task["id"])
     if issue is None:
         body = f"{task.get('body', '').rstrip()}\n\n{marker(task['id'])}\n"
         args = ["issue", "create", "--title", task["title"], "--body", body]
         for label in labels:
             args += ["--label", label]
-        github.change(args, f"create issue for '{task['id']}'")
+        out = github.change(args, f"create issue for '{task['id']}'")
+        if target != WORK_STAGE:
+            # An empty Stage reads as Build, so only another stage is set
+            found = re.search(r"/issues/(\d+)", out or "")
+            if found:
+                github.set_stage(found.group(1), github.field_id, target)
+            elif github.dry_run:
+                github.set_stage("(new)", github.field_id, target)
+            else:
+                raise RuntimeError(f"couldn't read the new issue's number to set its Stage: {out!r}")
         return "created"
     number = str(issue["number"])
     if issue["state"] == "OPEN":
+        # A new issue whose Stage couldn't be set (a failed write, or its number unread) has none,
+        # which reads as Build: set it now, so a timed run doesn't take it. A Stage set since is kept.
+        if target != WORK_STAGE and github.stage(number) is None:
+            github.set_stage(number, github.field_id, target)
+            return "stage set"
         print(f"'{task['id']}' is still open (#{number}), left as it is")
         return "still open"
+    # Before reopening, so a failed read changes nothing and a run again reopens it in full
+    stage = github.stage(number)
     github.change(["issue", "reopen", number], f"reopen #{number} for '{task['id']}'")
     current = {label["name"] for label in issue.get("labels", [])}
     edit = ["issue", "edit", number]
@@ -161,15 +345,137 @@ def handle(task, day, issues, github):
             edit += ["--add-label", label]
     if len(edit) > 3:
         github.change(edit, f"reset labels on #{number}")
-    stage = github.stage(number)
-    if stage and stage[1] != WORK_STAGE:
-        github.change(["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/issue-field-values",
-                       "-F", f"issue_field_values[][field_id]={stage[0]}",
-                       "-f", f"issue_field_values[][value]={WORK_STAGE}"],
-                      f"set Stage on #{number} to {WORK_STAGE} (was {stage[1]})")
-    github.change(["issue", "comment", number, "--body", f"Due again on {day.isoformat()}."],
+    if stage and stage[1] != target:
+        github.set_stage(number, stage[0], target, was=stage[1])
+    elif not stage and target != WORK_STAGE:
+        github.set_stage(number, github.field_id, target)
+    github.change(["issue", "comment", number, "--body", f"{DUE_AGAIN} {day.isoformat()}.\n\n{CLAUDE_MARK}"],
                   f"comment on #{number}")
     return "reopened"
+
+
+def last_due(task, before):
+    """The task's latest due date on or before `before`, or None if none in LOOK_BACK_DAYS."""
+    for back in range(LOOK_BACK_DAYS):
+        day = before - datetime.timedelta(days=back)
+        if is_due(task, day):
+            return day
+    return None
+
+
+def role_for(labels, roles):
+    """The role that owns a task's issue at Build, by queue.py's rule, or a person for a manual task."""
+    if MANUAL_LABEL in labels:
+        return "a person (manual task)"
+    labelled = next((r for r in roles if r in ROLE_LABELS and ROLE_LABELS[r] in labels), None)
+    if labelled:
+        return labelled
+    return next((r for r in roles if ROLE_STAGES.get(r, "Build") == "Build" and r not in ROLE_LABELS),
+                roles[0])
+
+
+def overdue_comment(task, due, latest, stage, repo, role, notify):
+    who = " ".join(f"@{login}" for login in notify)
+    every = f"every {task['every']}" if every_weeks(task) else task["every"]
+    grace = ("it fell due again" if every == "daily"
+             else f"the {grace_days(task)} day grace period for a "
+                  f"{'task due ' + every if every_weeks(task) else every + ' task'} has passed")
+    again = (f" It has fallen due again since, last on {latest.isoformat()}."
+             if latest and latest > due else "")
+    return "\n".join([
+        f"{who} **Overdue recurring task:** {task['title']} (task `{task['id']}`, {every}) in {repo}, "
+        f"owned by the {role} role, was due on {due.isoformat()}.{again}".lstrip(),
+        "",
+        f"What's missing: this issue is still open at {stage or 'a working stage'}, not closed or handed over "
+        f"for review, and {grace}.",
+        "",
+        "It stays where it is, so a session can still do the task late. The `overdue` label comes off once "
+        "it's closed or handed over.",
+        "",
+        OVERDUE_MARK,
+        CLAUDE_MARK,
+    ])
+
+
+def check_overdue(task, today, issues, github, repo="this repository", roles=None, notify=None, paused=False):
+    """Check one task was done on time. Returns what was found. Only issues that were open before
+    today's run are read, so an issue this run created or reopened isn't checked. In a paused
+    project, labels still come off done tasks, but no notice is given."""
+    issue = find_issue(issues, task["id"])
+    if issue is None:
+        return "no issue"
+    number = str(issue["number"])
+    labels = {label["name"] for label in issue.get("labels", [])}
+    labelled = OVERDUE_LABEL in labels
+    if issue["state"] != "OPEN":
+        if labelled:
+            github.change(["issue", "edit", number, "--remove-label", OVERDUE_LABEL],
+                          f"take {OVERDUE_LABEL} off #{number} (closed)")
+        return "done"
+    due, notified = None, False
+    if not labelled:
+        found = github.occurrence(issue, task, today)
+        if found is None:
+            return "unknown"
+        due, notified = found
+        if today < due + datetime.timedelta(days=grace_days(task)):
+            return "on time"
+    stage = github.stage(number)
+    stage_name = stage[1] if stage else None
+    if stage_name in HANDED_OVER or REVIEW_LABEL in labels:
+        if labelled:
+            github.change(["issue", "edit", number, "--remove-label", OVERDUE_LABEL],
+                          f"take {OVERDUE_LABEL} off #{number} (handed over)")
+        return "handed over"
+    if labelled:
+        return "still overdue"  # notified once already
+    if paused:
+        return "paused"
+    if notified:
+        # Notified for this occurrence already (the label was taken off since): label only
+        github.ensure_overdue_label()
+        github.change(["issue", "edit", number, "--add-label", OVERDUE_LABEL],
+                      f"add {OVERDUE_LABEL} back to #{number} (notified already)")
+        return "still overdue"
+    people = list(notify or DEFAULT_NOTIFY)
+    body = overdue_comment(task, due, last_due(task, today), stage_name, repo,
+                           role_for(labels, roles or DEFAULT_ROLES), people)
+    if github.dry_run:
+        print("  " + body.replace("\n", "\n  "))
+    # Label first, so a failed comment isn't repeated every day
+    github.ensure_overdue_label()
+    github.change(["issue", "edit", number, "--add-label", OVERDUE_LABEL], f"add {OVERDUE_LABEL} to #{number}")
+    github.change(["issue", "comment", number, "--body", body],
+                  f"comment on #{number}: '{task['id']}' overdue (due {due.isoformat()})")
+    return "overdue"
+
+
+def project_settings(path):
+    """(roles, paused) from .claude/lvlup-workflow.json, read as queue.py reads the roles."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return list(DEFAULT_ROLES), None
+    roles = config.get("roles")
+    if isinstance(roles, str):
+        roles = [roles]
+    if not isinstance(roles, list):
+        roles = []
+    roles = [{"builder": "app-builder"}.get(r.strip().lower(), r.strip().lower())
+             for r in roles if isinstance(r, str) and r.strip()]
+    return roles or list(DEFAULT_ROLES), config.get("paused") or None
+
+
+def load_notify(path):
+    """The GitHub logins in the task list's `notify` (a login or a list), without @."""
+    import yaml
+
+    with open(path, encoding="utf-8") as f:
+        notify = (yaml.safe_load(f) or {}).get("notify") or []
+    if isinstance(notify, str):
+        notify = [notify]
+    return [str(login).strip().lstrip("@") for login in notify if str(login).strip()]
 
 
 def load_tasks(path):
@@ -188,22 +494,52 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="print the actions without making them")
     parser.add_argument("--date", help="treat this date (YYYY-MM-DD) as today")
     parser.add_argument("--tasks", default=".github/recurring-tasks.yml")
+    parser.add_argument("--config", default=CONFIG_FILE, help="the project's lvlup-workflow.json")
+    parser.add_argument("--repo", help="OWNER/NAME of another repository (for a dry run against it)")
     args = parser.parse_args(argv)
 
+    if args.repo:
+        os.environ["GH_REPO"] = args.repo
     day = (datetime.date.fromisoformat(args.date) if args.date
            else datetime.datetime.now(BRISBANE).date())
     tasks = load_tasks(args.tasks)
-    github = GitHub(dry_run=args.dry_run)
+    github = GitHub(dry_run=args.dry_run, field_id=os.environ.get("STAGE_FIELD_ID") or None)
     print(f"{len(tasks)} recurring task(s), today is {day.isoformat()} (Brisbane)")
-    due = [task for task in tasks if is_due(task, day)]
-    if not due:
-        print("nothing due")
+    if not tasks:
         return 0
-    github.ensure_label()
     issues = github.recurring_issues()
-    created = [task["id"] for task in tasks if handle(task, day, issues, github) == "created"]
-    github.wait_until_listed(created)
-    return 0
+    due = [task for task in tasks if is_due(task, day)]
+    failed = False
+    if due:
+        github.ensure_label()
+        created = []
+        for task in tasks:
+            try:
+                if handle(task, day, issues, github) == "created":
+                    created.append(task["id"])
+            except RuntimeError as error:
+                # Handle the other tasks, then fail the run so its failure email is sent
+                print(f"error: '{task['id']}' failed: {error}")
+                failed = True
+        github.wait_until_listed(created)
+    else:
+        print("nothing due")
+    roles, paused = project_settings(args.config)
+    if paused:
+        print(f"project paused ({paused}): its tasks are paused, not overdue")
+    repo = args.repo or os.environ.get("GH_REPO") or "this repository"
+    notify = load_notify(args.tasks)
+    found = {}
+    for task in tasks:
+        try:
+            result = check_overdue(task, day, issues, github, repo, roles, notify, paused=bool(paused))
+        except RuntimeError as error:
+            # Check the other tasks, then fail the run so its failure email is sent
+            print(f"error: checking '{task['id']}' failed: {error}")
+            failed, result = True, "failed"
+        found.setdefault(result, []).append(task["id"])
+    print("overdue check: " + "; ".join(f"{what}: {', '.join(ids)}" for what, ids in sorted(found.items())))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

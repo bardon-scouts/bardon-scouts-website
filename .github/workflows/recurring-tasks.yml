@@ -5,7 +5,7 @@ name: Recurring tasks
 
 on:
   schedule:
-    - cron: "0 20 * * *"  # 06:00 Brisbane time (UTC+10)
+    - cron: "23 17 * * *"  # 03:23 Brisbane time (UTC+10), early and off the hour so a late start still opens issues before 8am (lvlup-labs/lvluplabs_operations#483)
   workflow_dispatch:
     inputs:
       dry_run:
@@ -35,10 +35,14 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyyaml
-      - name: Open or reopen due tasks
+      - name: Open or reopen due tasks, and check they were done on time
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          # The lvlup-labs Stage issue field, for a task with a `stage`. Not a secret: the run's
+          # token can't list the organisation's fields, so its id is given here. Another owner's
+          # repository has no issue fields, so a task there can't set a `stage`.
+          STAGE_FIELD_ID: ${{ github.repository_owner == 'lvlup-labs' && '48104276' || '' }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
           RUN_DATE: ${{ inputs.date }}
         run: python .github/scripts/recurring_tasks.py $DRY_RUN ${RUN_DATE:+--date "$RUN_DATE"}
