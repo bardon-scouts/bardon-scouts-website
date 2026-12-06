@@ -80,7 +80,7 @@ nav.navbar {
     }
   }
 
-  // "Ask to join" button at the right of the navbar, on every page.
+  // "Try Scouts" button at the right of the navbar, on every page.
   // On phones and tablets it sits beside the menu button, outside the collapsed menu.
   .navbar-cta-touch {
     margin-left: auto;
@@ -97,6 +97,7 @@ nav.navbar {
     color: $bardon-invert;
     border: 2px solid white;
     font-weight: bold;
+    min-height: 44px; // big enough to tap on a phone
   }
 
   a.button.navbar-cta:hover,
@@ -116,6 +117,22 @@ nav.navbar {
   nav.navbar {
     a.navbar-menu {
       margin-left: 0;
+    }
+  }
+}
+
+// On the narrowest phones (320 pixels), tighten the Try Scouts button so the
+// menu button still fits beside it.
+@media screen and (max-width: 359px) {
+  nav.navbar {
+    .navbar-cta-touch {
+      padding-left: 0.25rem;
+      padding-right: 0.25rem;
+    }
+
+    a.button.navbar-cta {
+      padding-left: 0.6em;
+      padding-right: 0.6em;
     }
   }
 }
