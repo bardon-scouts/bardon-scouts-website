@@ -44,6 +44,7 @@ The claude.ai connectors this project needs. The plugin's `health-check` skill c
 | Connector | Used for | Test read |
 |---|---|---|
 | Canva | Finding, copying and editing the group's flyers and other designs, in the Grimmer team's Canva account. Use it for any Canva work | Search designs for "Bardon Scouts": the Youth Recruitment and Leader Recruitment flyers are found |
+| Leonardo.Ai (custom connector, `https://mcp.leonardo.ai/v2/mcp`) | Generating images (heroes, flyers, social posts) with the plugin's `generate-image` skill, in the image style ([Leonardo.AI](https://github.com/lvlup-labs/lvluplabs_operations/blob/dev/docs/design/tools/leonardo-ai.md#ai-access), lvlup-labs/lvluplabs_operations#589) | Its tools are listed. Don't generate: that spends credits |
 
 ## Structure
 
