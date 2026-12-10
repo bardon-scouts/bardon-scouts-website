@@ -18,7 +18,7 @@ that was refused a confused face. A failure fails the run, so it's noticed.
 
 Stages are the Stage issue field where its id is given (--field-id, or the STAGE_FIELD_ID
 environment variable: the run's token can't list the organisation's fields). Where it's empty the
-repository uses the stage labels: triage, backlog and needs-review, and no label is Build.
+repository uses the stage labels: triage, backlog, needs-review and waiting, and no label is Build.
 
 A change made with a run's own token starts no other workflow, so /close sets Done itself.
 
@@ -38,6 +38,7 @@ STAGES = {BUILD: "Build", BACKLOG: "Backlog"}
 DONE_STAGE = "Done"
 CLOSE_LABEL, RECURRING_LABEL = "close-when-done", "recurring"
 REVIEW_LABEL, BLOCKED_LABEL, TRIAGE_LABEL, BACKLOG_LABEL = "needs-review", "blocked", "triage", "backlog"
+WAITING_LABEL = "waiting"
 MARK = "<!-- lvlup-workflow:"
 CLAUDE_LOGIN = "lvluplabspty"  # the same as queue.py's (lvlup-labs/lvluplabs_operations#463)
 WRITE_ACCESS = {"admin", "maintain", "write"}
@@ -164,7 +165,7 @@ class GitHub:
 def move_with_labels(number, command, labels, github):
     """Set the stage in a repository that uses the stage labels. blocked goes only where it's half
     of Question (needs-review with blocked); on its own it means the issue waits on other work."""
-    drop = [label for label in (REVIEW_LABEL, TRIAGE_LABEL, BACKLOG_LABEL) if label in labels]
+    drop = [label for label in (REVIEW_LABEL, TRIAGE_LABEL, BACKLOG_LABEL, WAITING_LABEL) if label in labels]
     if REVIEW_LABEL in labels and BLOCKED_LABEL in labels:
         drop.append(BLOCKED_LABEL)
     add = []

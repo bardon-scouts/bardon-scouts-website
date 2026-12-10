@@ -53,13 +53,14 @@ LIVE_LABEL = "live-session"
 REVIEW_LABEL = "needs-review"
 RECURRING_LABEL = "recurring"
 OVERDUE_LABEL = "overdue"
-TRIAGE, BACKLOG, BUILD, QUESTION, REVIEW, TEST, DONE = STAGES = [
-    "Triage", "Backlog", "Build", "Question", "Review", "Test", "Done"]
+# Waiting: on someone outside the company, so not a working stage (lvlup-labs/lvluplabs_operations#602)
+TRIAGE, BACKLOG, BUILD, QUESTION, WAITING, REVIEW, TEST, DONE = STAGES = [
+    "Triage", "Backlog", "Build", "Question", "Waiting", "Review", "Test", "Done"]
 WORK_STAGES = [BUILD, TEST]
 # As queue.py: an issue still at the old Design stage reads as Build with the design label
 OLD_DESIGN_STAGE = "Design"
 DESIGN_LABEL = "design"
-LABEL_STAGES = {REVIEW_LABEL: REVIEW, "triage": TRIAGE, "backlog": BACKLOG}
+LABEL_STAGES = {REVIEW_LABEL: REVIEW, "triage": TRIAGE, "backlog": BACKLOG, "waiting": WAITING}
 # As queue.py: the working stage each role takes (any other role takes Build), and the roles
 # that take only their stage's issues with a label
 ROLE_STAGES = {"tester": TEST}
