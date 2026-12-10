@@ -1,11 +1,23 @@
-"""Open or reopen issues for recurring tasks that are due today.
+"""Open or reopen issues for recurring tasks that are due today, or were missed in the last few days.
 
 Reads .github/recurring-tasks.yml. For each task due today (Brisbane time):
 - no issue yet: create one with the task's labels plus `recurring`, and set its Stage to the
   task's `stage` where it gives one other than Build
-- issue closed: reopen it, reset its labels (and its Stage to the task's `stage`, else Build,
-  where it has one) and comment that it's due again
+- issue closed: set its description to the task's `body` where it differs, as the list may have
+  changed since it was last open (lvlup-labs/lvluplabs_operations#624), reopen it, reset its
+  labels (and its Stage to the task's `stage`, else Build, where it has one) and comment that
+  it's due again. Its title is left, as people rename these issues. One closed today that was already opened
+  for today's due date (by an earlier run today) is done, and left closed
+  (lvlup-labs/lvluplabs_operations#607)
 - issue open: leave it, so a missed occurrence is only done once
+
+A task due in the CATCH_UP_DAYS days before today whose occurrence wasn't opened, as GitHub
+started that day's run after midnight or not at all, is opened now in the same way
+(lvlup-labs/lvluplabs_operations#553). A closed issue is reopened for it only if it was closed by
+the due day (one closed after it was open that day, so a run then would have left it) and last
+opened for an earlier due date (its latest "Due again on" comment, else the day it was created);
+its comment then says "Due again on" the missed date, so the overdue check counts from that date.
+An issue whose comments can't be read is left for the next run.
 
 GitHub's issue list shows a new issue only after a few seconds, so after creating issues the
 script waits until they're listed. A run started after this one ends then finds them.
@@ -51,14 +63,18 @@ LABEL = "recurring"
 OVERDUE_LABEL = "overdue"
 OVERDUE_COLOUR = "B60205"
 OVERDUE_DESCRIPTION = "Past its target date, or a recurring task not done on time"
-# live-session too: a step the last occurrence waited on isn't the next one's (lvlup-labs/lvluplabs_operations#510)
-RESET_LABELS = ("needs-review", "blocked", OVERDUE_LABEL, "live-session")
+# live-session too: a step the last occurrence waited on isn't the next one's (lvlup-labs/lvluplabs_operations#510),
+# and waiting: where stages are labels, the task would reopen at Waiting (lvlup-labs/lvluplabs_operations#627)
+RESET_LABELS = ("needs-review", "blocked", OVERDUE_LABEL, "live-session", "waiting")
 # Days after the due date before an open task is overdue. A daily task is overdue when it
 # falls due again with its issue still open.
 GRACE_DAYS = {"daily": 1, "weekly": 1, "monthly": 3, "quarterly": 7, "yearly": 7}
 WEEKS_GRACE_DAYS = 3  # every few weeks: as monthly
 MAX_WEEKS = 52  # within the look back for the last due date
 LOOK_BACK_DAYS = 400  # enough to find a yearly task's last due date
+# How many days back a run opens an occurrence that wasn't opened: a run GitHub starts after
+# midnight, or a day or two of runs it skips (lvlup-labs/lvluplabs_operations#553)
+CATCH_UP_DAYS = 3
 HANDED_OVER = ("Review", "Question", "Done")
 REVIEW_LABEL = "needs-review"
 MANUAL_LABEL = "manual"
@@ -88,6 +104,21 @@ DUE_AGAIN = "Due again on"
 
 def marker(task_id):
     return f"<!-- recurring-task: {task_id} -->"
+
+
+def description(task):
+    """The task's issue's description: its `body`, with the marker that links them."""
+    return f"{(task.get('body') or '').rstrip()}\n\n{marker(task['id'])}\n"
+
+
+def same_text(one, other):
+    """True if two descriptions differ only in line endings (\\r\\n from GitHub's editor) or outer spaces."""
+    return (one or "").replace("\r\n", "\n").strip() == (other or "").replace("\r\n", "\n").strip()
+
+
+def brisbane_date(stamp):
+    """The Brisbane date of a GitHub timestamp, such as 2026-12-02T14:30:00Z."""
+    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(BRISBANE).date()
 
 
 def every_weeks(task):
@@ -170,7 +201,7 @@ class GitHub:
 
     def recurring_issues(self):
         out = self.gh(["issue", "list", "--state", "all", "--label", LABEL, "--limit", "1000",
-                       "--json", "number,title,state,body,labels,createdAt"])
+                       "--json", "number,title,state,body,labels,createdAt,closedAt"])
         return json.loads(out)
 
     def occurrence(self, issue, task, today):
@@ -204,7 +235,7 @@ class GitHub:
         if opened is None:
             created = issue.get("createdAt")
             if created:
-                opened = datetime.datetime.fromisoformat(created.replace("Z", "+00:00")).astimezone(BRISBANE).date()
+                opened = brisbane_date(created)
             if len(nodes) >= COMMENTS_READ:
                 due = last_due(task, today)
                 if due and (opened is None or due > opened):
@@ -297,9 +328,20 @@ def task_stage(task):
     return stage.strip()
 
 
+def due_date(task, day):
+    """The task's latest due date from CATCH_UP_DAYS days before `day` up to `day`, or None."""
+    for back in range(CATCH_UP_DAYS + 1):
+        earlier = day - datetime.timedelta(days=back)
+        if is_due(task, earlier):
+            return earlier
+    return None
+
+
 def handle(task, day, issues, github):
-    """Take the action for one task. Returns what was done."""
-    if not is_due(task, day):
+    """Take the action for one task due on `day`, or missed in the CATCH_UP_DAYS days before it.
+    Returns what was done."""
+    due = due_date(task, day)
+    if due is None:
         return "not due"
     labels = list(task.get("labels", [])) + [LABEL]
     target = task_stage(task)
@@ -308,8 +350,7 @@ def handle(task, day, issues, github):
         raise RuntimeError(f"'stage: {target}' needs the Stage field's id (STAGE_FIELD_ID)")
     issue = find_issue(issues, task["id"])
     if issue is None:
-        body = f"{task.get('body', '').rstrip()}\n\n{marker(task['id'])}\n"
-        args = ["issue", "create", "--title", task["title"], "--body", body]
+        args = ["issue", "create", "--title", task["title"], "--body", description(task)]
         for label in labels:
             args += ["--label", label]
         out = github.change(args, f"create issue for '{task['id']}'")
@@ -332,13 +373,36 @@ def handle(task, day, issues, github):
             return "stage set"
         print(f"'{task['id']}' is still open (#{number}), left as it is")
         return "still open"
+    closed = issue.get("closedAt")
+    closed_on = brisbane_date(closed) if closed else None
+    # Closed after the due day: it was open that day, so a run then would have left it as it
+    # was (above), or it was opened late for this occurrence and closed since
+    if due < day and closed_on and closed_on > due:
+        return "done"
+    # Closed on or before a missed due day, or today when due today: opened for this occurrence
+    # already (by an earlier run today, then closed: lvluplabs_operations#607), or last for an
+    # earlier one. One due today and closed before today can't have been opened for today.
+    if due < day or (closed_on and closed_on >= due):
+        # Read from the day before, so where the comments read hold no "Due again on", the
+        # fallback is the previous due date and the occurrence is opened, not passed as done.
+        found = github.occurrence(issue, task, due - datetime.timedelta(days=1))
+        if found is None:
+            return "unknown"  # left for the next run
+        if found[0] >= due:
+            return "done"
+        print(f"'{task['id']}' was due on {due.isoformat()}, but #{number} wasn't reopened for it")
     # Before reopening, so a failed read changes nothing and a run again reopens it in full
     stage = github.stage(number)
+    if not same_text(issue.get("body"), description(task)):
+        # Also before reopening: a failed write leaves it closed, and it never opens with old text
+        github.change(["issue", "edit", number, "--body", description(task)],
+                      f"set the description of #{number} from the task list")
     github.change(["issue", "reopen", number], f"reopen #{number} for '{task['id']}'")
     current = {label["name"] for label in issue.get("labels", [])}
     edit = ["issue", "edit", number]
     for label in RESET_LABELS:
-        if label in current:
+        # A label the task opens with stays, such as live-session on the weekly live session (#592)
+        if label in current and label not in labels:
             edit += ["--remove-label", label]
     for label in labels:
         if label not in current:
@@ -349,7 +413,9 @@ def handle(task, day, issues, github):
         github.set_stage(number, stage[0], target, was=stage[1])
     elif not stage and target != WORK_STAGE:
         github.set_stage(number, github.field_id, target)
-    github.change(["issue", "comment", number, "--body", f"{DUE_AGAIN} {day.isoformat()}.\n\n{CLAUDE_MARK}"],
+    late = (f" Opened late, on {day.isoformat()}, as the recurring tasks run for {due.isoformat()} "
+            "didn't start that day." if due < day else "")
+    github.change(["issue", "comment", number, "--body", f"{DUE_AGAIN} {due.isoformat()}.{late}\n\n{CLAUDE_MARK}"],
                   f"comment on #{number}")
     return "reopened"
 
@@ -508,7 +574,7 @@ def main(argv=None):
     if not tasks:
         return 0
     issues = github.recurring_issues()
-    due = [task for task in tasks if is_due(task, day)]
+    due = [task for task in tasks if due_date(task, day)]
     failed = False
     if due:
         github.ensure_label()
