@@ -28,7 +28,8 @@ has passed (daily: when it falls due again; weekly: 1 day; every few weeks and m
 quarterly and yearly: 7 days) is overdue: it gets the `overdue` label and one comment that @mentions the
 people in the task list's `notify` (else the Company Director), naming the task, project,
 owning role, due date and what's missing. Done means closed, or handed to the owner (Stage
-Review, Question or Done, or the needs-review label). The label comes off once it's done, and
+Question, Design review, Build review (Review before lvlup-labs/lvluplabs_operations#638) or Done, or the
+needs-review or needs-design-review label). The label comes off once it's done, and
 a reopened issue starts without it. A notice already posted for the occurrence (found by its
 mark) isn't posted again. A paused project (`paused` in .claude/lvlup-workflow.json) is
 reported as paused, not overdue. A check that fails is reported and the others still run; the
@@ -64,8 +65,9 @@ OVERDUE_LABEL = "overdue"
 OVERDUE_COLOUR = "B60205"
 OVERDUE_DESCRIPTION = "Past its target date, or a recurring task not done on time"
 # live-session too: a step the last occurrence waited on isn't the next one's (lvlup-labs/lvluplabs_operations#510),
-# and waiting: where stages are labels, the task would reopen at Waiting (lvlup-labs/lvluplabs_operations#627)
-RESET_LABELS = ("needs-review", "blocked", OVERDUE_LABEL, "live-session", "waiting")
+# and waiting: where stages are labels, the task would reopen at Waiting (lvlup-labs/lvluplabs_operations#627),
+# as it would at Design review with needs-design-review (lvlup-labs/lvluplabs_operations#638)
+RESET_LABELS = ("needs-review", "needs-design-review", "blocked", OVERDUE_LABEL, "live-session", "waiting")
 # Days after the due date before an open task is overdue. A daily task is overdue when it
 # falls due again with its issue still open.
 GRACE_DAYS = {"daily": 1, "weekly": 1, "monthly": 3, "quarterly": 7, "yearly": 7}
@@ -75,8 +77,13 @@ LOOK_BACK_DAYS = 400  # enough to find a yearly task's last due date
 # How many days back a run opens an occurrence that wasn't opened: a run GitHub starts after
 # midnight, or a day or two of runs it skips (lvlup-labs/lvluplabs_operations#553)
 CATCH_UP_DAYS = 3
-HANDED_OVER = ("Review", "Question", "Done")
+HANDED_OVER = ("Review", "Build review", "Design review", "Question", "Done")
+# Waiting on someone outside the company: not overdue, as it can't be done yet; the stuck issues
+# check hands it to the owner on its check date (lvlup-labs/lvluplabs_operations#603)
+WAITING = "Waiting"
+WAITING_LABEL = "waiting"
 REVIEW_LABEL = "needs-review"
+DESIGN_REVIEW_LABEL = "needs-design-review"
 MANUAL_LABEL = "manual"
 CONFIG_FILE = os.path.join(".claude", "lvlup-workflow.json")
 # As queue.py: a role with its own label takes the Build issues with that label
@@ -488,11 +495,16 @@ def check_overdue(task, today, issues, github, repo="this repository", roles=Non
             return "on time"
     stage = github.stage(number)
     stage_name = stage[1] if stage else None
-    if stage_name in HANDED_OVER or REVIEW_LABEL in labels:
+    if stage_name in HANDED_OVER or REVIEW_LABEL in labels or DESIGN_REVIEW_LABEL in labels:
         if labelled:
             github.change(["issue", "edit", number, "--remove-label", OVERDUE_LABEL],
                           f"take {OVERDUE_LABEL} off #{number} (handed over)")
         return "handed over"
+    if stage_name == WAITING or WAITING_LABEL in labels:
+        if labelled:
+            github.change(["issue", "edit", number, "--remove-label", OVERDUE_LABEL],
+                          f"take {OVERDUE_LABEL} off #{number} (waiting)")
+        return "waiting"
     if labelled:
         return "still overdue"  # notified once already
     if paused:
