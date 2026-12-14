@@ -6,7 +6,12 @@ happened on it (a comment, commit reference, label, stage or other change) for -
 Issues that wait on purpose are left alone: labelled blocked, manual or live-session (waiting for a
 live session with the owner, lvlup-labs/lvluplabs_operations#510), a recurring task already
 labelled overdue (the recurring tasks check told the owner), or with a Start date
-after today. Triage, Backlog, Question, Review and Done aren't working stages.
+after today. Triage, Backlog, Question, Design review, Build review and Done aren't working stages.
+
+An issue in Waiting (on someone outside the company, lvlup-labs/lvluplabs_operations#602) is left
+alone until the check date queue.py wait recorded on it, then handed to the owner the same way, so
+nothing waits forever unseen (lvlup-labs/lvluplabs_operations#603). One with no record (Waiting
+set by hand) is handed over once nothing has happened on it for --days days, as a stuck issue is.
 
 For each stuck issue, once, in this order:
 - comment: how long it's been idle, who takes its stage in this project, and what the owner can do
@@ -24,9 +29,11 @@ stage, with their answer as feedback), the next run takes the label off, and it'
 only after another --days days with nothing happening.
 
 Stages come from the Stage issue field, or from the labels where the repository has none
-(personal accounts, or an organisation where no open issue has a Stage): needs-review is Review (with blocked, Question), triage and backlog
-their stages, and no label is Build. Question is set as Stage Question (Review with blocked
-where the field has no Question option), or as the needs-review and blocked labels.
+(personal accounts, or an organisation where no open issue has a Stage): needs-review is Build review (with
+blocked, Question), needs-design-review Design review, triage, backlog and waiting their stages, and no label
+is Build. A Stage field's old Review option is Build review (lvlup-labs/lvluplabs_operations#638). Question is
+set as Stage Question (Review with blocked where the field has no Question option), or as the needs-review
+and blocked labels.
 
 The run's token can't list the organisation's fields, so the Stage field's id is passed in
 (--field-id, or the STAGE_FIELD_ID environment variable). "Today" is Brisbane time (UTC+10).
@@ -38,6 +45,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -53,14 +61,21 @@ LIVE_LABEL = "live-session"
 REVIEW_LABEL = "needs-review"
 RECURRING_LABEL = "recurring"
 OVERDUE_LABEL = "overdue"
-# Waiting: on someone outside the company, so not a working stage (lvlup-labs/lvluplabs_operations#602)
-TRIAGE, BACKLOG, BUILD, QUESTION, WAITING, REVIEW, TEST, DONE = STAGES = [
-    "Triage", "Backlog", "Build", "Question", "Waiting", "Review", "Test", "Done"]
+# Waiting: on someone outside the company, so not a working stage (lvlup-labs/lvluplabs_operations#602),
+# but handed to the owner once its check date comes (lvlup-labs/lvluplabs_operations#603)
+TRIAGE, BACKLOG, BUILD, QUESTION, WAITING, DESIGN_REVIEW, REVIEW, TEST, DONE = STAGES = [
+    "Triage", "Backlog", "Build", "Question", "Waiting", "Design review", "Build review", "Test", "Done"]
+# As queue.py: Review was renamed Build review (lvlup-labs/lvluplabs_operations#638), and a field not
+# changed yet still has it
+OLD_REVIEW_STAGE = "Review"
+DESIGN_REVIEW_LABEL = "needs-design-review"
 WORK_STAGES = [BUILD, TEST]
 # As queue.py: an issue still at the old Design stage reads as Build with the design label
 OLD_DESIGN_STAGE = "Design"
 DESIGN_LABEL = "design"
-LABEL_STAGES = {REVIEW_LABEL: REVIEW, "triage": TRIAGE, "backlog": BACKLOG, "waiting": WAITING}
+WAITING_LABEL = "waiting"
+LABEL_STAGES = {DESIGN_REVIEW_LABEL: DESIGN_REVIEW, REVIEW_LABEL: REVIEW, "triage": TRIAGE, "backlog": BACKLOG,
+                WAITING_LABEL: WAITING}
 # As queue.py: the working stage each role takes (any other role takes Build), and the roles
 # that take only their stage's issues with a label
 ROLE_STAGES = {"tester": TEST}
@@ -70,6 +85,12 @@ CONFIG_FILE = os.path.join(".claude", "lvlup-workflow.json")
 DEFAULT_DAYS = 7
 BRISBANE = datetime.timezone(datetime.timedelta(hours=10))
 MARKER = "<!-- lvlup-workflow: stuck issues -->"
+# The record queue.py wait ends its comment with, and the mark that ends every comment Claude posts
+# through queue.py: the same as queue.py's WAITING_FOR_LINE and CLAUDE_MARK
+WAITING_FOR_LINE = re.compile(r"<!-- lvlup-workflow: waiting for check=(\d{4}-\d{2}-\d{2}); (.*?) -->")
+CLAUDE_MARK = "<!-- lvlup-workflow: posted by Claude -->"
+# A comment's author_association for someone with access to the repository: as queue.py's APPROVERS
+APPROVERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 
 def run_gh(args):
@@ -119,6 +140,12 @@ class GitHub:
                        "// .committer.date // empty)"])
         return [line.strip() for line in out.splitlines() if line.strip()]
 
+    def comments(self, number):
+        """The issue's comments, oldest first, each {"body", "author_association"}."""
+        out = self.gh(["api", f"repos/{{owner}}/{{repo}}/issues/{number}/comments", "--paginate",
+                       "--jq", ".[] | {body, author_association} | @json"])
+        return [json.loads(line) for line in out.splitlines() if line.strip()]
+
     def change(self, args, summary):
         print(("[dry run] " if self.dry_run else "") + summary)
         if not self.dry_run:
@@ -138,6 +165,7 @@ def stage_of(issue, fields):
                 return QUESTION if stage == REVIEW and BLOCKED_LABEL in labels else stage
         return BUILD
     stage = fields.get(STAGE_FIELD)
+    stage = REVIEW if stage == OLD_REVIEW_STAGE else stage
     if stage == REVIEW and BLOCKED_LABEL in labels:
         return QUESTION
     if stage in STAGES:
@@ -166,6 +194,28 @@ def waits_on_purpose(issue, fields, today):
     if start and datetime.date.fromisoformat(start) > today:
         return f"scheduled for {start}"
     return None
+
+
+def waiting_record(comments):
+    """(what, check date) from the latest record queue.py wait, or Shark's Wait button, posted, or
+    (None, None) where there's none. As queue.py's waiting_record: a comment of Claude's counts, or
+    one by anyone with access to the repository, as Shark posts it from the owner's account without
+    Claude's mark (lvlup-labs/lvluplabs_operations#635). Each comment is {"body", "author_association"}
+    as the REST API gives it, or a body alone, whose author isn't known, so only Claude's mark counts."""
+    for comment in reversed(comments or []):
+        if isinstance(comment, str):
+            body, association = comment, None
+        else:
+            body, association = comment.get("body") or "", comment.get("author_association")
+        if not (body.rstrip().endswith(CLAUDE_MARK) or association in APPROVERS):
+            continue
+        m = WAITING_FOR_LINE.search(body)
+        if m:
+            try:
+                return m.group(2), datetime.date.fromisoformat(m.group(1))
+            except ValueError:
+                return m.group(2), None
+    return None, None
 
 
 def last_activity(issue, times):
@@ -222,7 +272,9 @@ def role_for(stage, roles, labels=()):
     return next((r for r in roles if stage_of_role(r) == stage and r not in ROLE_LABELS), roles[0])
 
 
-def comment_body(issue, fields, stage, idle_days, since, roles):
+def comment_body(issue, fields, stage, idle_days, since, roles, waiting=None):
+    """The comment for a stuck issue. waiting: for an issue in Waiting, (what it waits for, its check
+    date), either None where there's no record; stage is then the working stage it goes back to."""
     who = ", ".join(a["login"] for a in issue.get("assignees", [])) or "no one"
     labels = labels_of(issue) + old_design_label(fields)
     role = role_for(stage, roles, labels)
@@ -234,6 +286,26 @@ def comment_body(issue, fields, stage, idle_days, since, roles):
     label = ROLE_LABELS.get(role)
     taken = f"{stage} issues labelled `{label}` are" if label in labels else f"{stage} is"
     role_line = f"In this project, {taken} taken by the {role} role. It's assigned to {who}."
+    if waiting is not None:
+        what, check = waiting
+        if check:
+            opening = (f"**Check due:** this issue is in {WAITING} for {what}, and the date to check whether "
+                       f"that has happened ({check.isoformat()}) has come")
+        else:
+            opening = (f"**Stuck:** this issue is in {WAITING} with no record of what it waits for or when to check "
+                       f"again, and nothing has happened on it for {idle_days} days (last on {since})")
+        return "\n".join([
+            opening + ", so it's moved to Question for the Company Director (@anthoneyrimmer) to see.",
+            "",
+            role_line,
+            "",
+            "To move it on: comment with whether it has happened (or close it if it's no longer needed), then "
+            f"{back}. The next session carries on with the work, or, where it still waits, sets {WAITING} again "
+            f"with a new date to check. The `{STUCK_LABEL}` label comes off at the next daily check once it has "
+            "left Question.",
+            "",
+            MARKER,
+        ])
     return "\n".join([
         f"**Stuck:** nothing has happened on this issue for {idle_days} days (last on {since}) while at {stage}, "
         "so it's moved to Question for the Company Director (@anthoneyrimmer) to see.",
@@ -255,8 +327,11 @@ def to_question(number, fields, labels, field_id, github):
     """Set the issue's stage to Question."""
     if fields is None:
         add = [label for label in (REVIEW_LABEL, BLOCKED_LABEL) if label not in labels]
-        github.change(["issue", "edit", str(number), "--add-label", ",".join(add)],
-                      f"set #{number} to Question (labels {', '.join(add)})")
+        args = ["issue", "edit", str(number), "--add-label", ",".join(add)]
+        if WAITING_LABEL in labels:
+            # Out of Waiting, so taking the Question labels off later puts it back at Build
+            args += ["--remove-label", WAITING_LABEL]
+        github.change(args, f"set #{number} to Question (labels {', '.join(add)})")
         return
     try:
         github.change(["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/issue-field-values",
@@ -266,23 +341,31 @@ def to_question(number, fields, labels, field_id, github):
     except RuntimeError as error:
         if any(code in str(error) for code in ("HTTP 401", "HTTP 403", "HTTP 404")):
             raise
-        # The field has no Question option yet: Review with blocked reads as Question
-        github.change(["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/issue-field-values",
-                       "-F", f"issue_field_values[][field_id]={field_id}",
-                       "-f", f"issue_field_values[][value]={REVIEW}"],
-                      f"set Stage on #{number} to {REVIEW} (no Question option)")
+        # The field has no Question option yet: Build review with blocked reads as Question. That's its
+        # old Review option where the field hasn't been changed for #638 yet
+        for value in (REVIEW, OLD_REVIEW_STAGE):
+            try:
+                github.change(["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/issue-field-values",
+                               "-F", f"issue_field_values[][field_id]={field_id}",
+                               "-f", f"issue_field_values[][value]={value}"],
+                              f"set Stage on #{number} to {value} (no Question option)")
+                break
+            except RuntimeError as error:
+                if value == OLD_REVIEW_STAGE or any(code in str(error) for code in ("HTTP 401", "HTTP 403", "HTTP 404")):
+                    raise
         if BLOCKED_LABEL not in labels:
             github.change(["issue", "edit", str(number), "--add-label", BLOCKED_LABEL],
                           f"add {BLOCKED_LABEL} to #{number}")
 
 
-def handle(issue, fields, times, now, days, roles, field_id, github):
-    """Take the action for one issue. times are its timeline event times (only read for an
-    issue that could be stuck: pass a function). Returns what was done."""
+def handle(issue, fields, times, now, days, roles, field_id, github, comments=None):
+    """Take the action for one issue. times are its timeline event times, and comments its comments
+    (each only read for an issue that could be stuck: pass functions; comments only for one in
+    Waiting). Returns what was done."""
     number = issue["number"]
     labels = labels_of(issue)
     stage = stage_of(issue, fields)
-    if stage not in WORK_STAGES:
+    if stage not in WORK_STAGES + [WAITING]:
         print(f"#{number}: at {stage}, left as it is")
         return "not working"
     if STUCK_LABEL in labels:
@@ -290,18 +373,37 @@ def handle(issue, fields, times, now, days, roles, field_id, github):
         github.change(["issue", "edit", str(number), "--remove-label", STUCK_LABEL],
                       f"take {STUCK_LABEL} off #{number} (back at {stage})")
         return "unlabelled"
-    reason = waits_on_purpose(issue, fields, now.astimezone(BRISBANE).date())
-    if reason:
-        print(f"#{number}: {reason}, left as it is")
-        return "waits"
-    if now - parse_time(issue["updatedAt"]) < datetime.timedelta(days=days):
-        print(f"#{number}: active, left as it is")
-        return "active"
-    last = last_activity(issue, times(number))
-    idle = now - last
-    if idle < datetime.timedelta(days=days):
-        print(f"#{number}: active, left as it is")
-        return "active"
+    today = now.astimezone(BRISBANE).date()
+    waiting = None
+    if stage == WAITING:
+        if MANUAL_LABEL in labels:
+            print(f"#{number}: manual, left as it is")
+            return "waits"
+        waiting = waiting_record((comments or (lambda n: []))(number))
+        what, check = waiting
+        if check and check > today:
+            print(f"#{number}: waiting until its check date {check.isoformat()}, left as it is")
+            return "waits"
+        # Back to the working stage it was taken from: Build, the stage every role but the tester takes
+        stage = BUILD
+    else:
+        reason = waits_on_purpose(issue, fields, today)
+        if reason:
+            print(f"#{number}: {reason}, left as it is")
+            return "waits"
+    if waiting is not None and waiting[1]:
+        # Its check date has come: handed over whatever the activity
+        last = parse_time(issue["updatedAt"])
+        idle = now - last
+    else:
+        if now - parse_time(issue["updatedAt"]) < datetime.timedelta(days=days):
+            print(f"#{number}: active, left as it is")
+            return "active"
+        last = last_activity(issue, times(number))
+        idle = now - last
+        if idle < datetime.timedelta(days=days):
+            print(f"#{number}: active, left as it is")
+            return "active"
     since = last.astimezone(BRISBANE).date().isoformat()
     for label in old_design_label(fields):
         # Question replaces the stage that marked it as design work: the label first, so a
@@ -311,8 +413,10 @@ def handle(issue, fields, times, now, days, roles, field_id, github):
     # the owner's feedback, and the label comes last so `stuck` at a working stage always means
     # the owner has moved it back
     github.change(["issue", "comment", str(number), "--body",
-                   comment_body(issue, fields, stage, idle.days, since, roles)],
-                  f"comment on #{number} (idle {idle.days} days at {stage})")
+                   comment_body(issue, fields, stage, idle.days, since, roles, waiting)],
+                  f"comment on #{number} ("
+                  + (f"check due in {WAITING}" if waiting and waiting[1] else f"idle {idle.days} days at "
+                     + (WAITING if waiting else stage)) + ")")
     to_question(number, fields, labels, field_id, github)
     github.change(["issue", "edit", str(number), "--add-label", STUCK_LABEL], f"add {STUCK_LABEL} to #{number}")
     return "stuck"
@@ -363,7 +467,8 @@ def main(argv=None, now=None, github=None):
             continue
         values = fields[issue["number"]] if stage_mode else None
         try:
-            result = handle(issue, values, github.timeline_times, now, args.days, roles, args.field_id, github)
+            result = handle(issue, values, github.timeline_times, now, args.days, roles, args.field_id, github,
+                            github.comments)
         except RuntimeError as error:
             # Reported, and the run goes on; the run then fails so it's noticed
             print(f"#{issue['number']}: failed: {error}")
