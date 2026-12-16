@@ -20,8 +20,8 @@ Scouts participate in these annual events and activities:
 - **[Fishing](/fishing/)**
 - **[Group Camp](/group-camp/)**, October
 - **[KnightMoves](/knightmoves/)**, July or August
-- **[Operation NightHawk](/operation-nighthawk/)**, August
-- **[Overnight Hikes](/overnight-hikes/)**, April to September
+- **[Operation NightHawk](/operation-nighthawk/)**, usually August
+- **[Overnight Hikes](/overnight-hikes/)**, usually April to September
 - **[Pizza and Paddle](/pizza-and-paddle/)**
 - **[PL Adventure](/pl-adventure/)** (Patrol Leaders), late in the year
 - **[Rock Climbing](/rock-climbing/)**

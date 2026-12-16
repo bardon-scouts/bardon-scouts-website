@@ -19,7 +19,7 @@ Venturer Scouts participate in these annual events and activities:
 - **[Fishing](/fishing/)**
 - **[Group Camp](/group-camp/)**, October
 - **[KnightMoves](/knightmoves/)**, July or August
-- **[Overnight Hikes](/overnight-hikes/)**, April to September
+- **[Overnight Hikes](/overnight-hikes/)**, usually April to September
 - **[Pizza and Paddle](/pizza-and-paddle/)**
 - **[Rock Climbing](/rock-climbing/)**
 
