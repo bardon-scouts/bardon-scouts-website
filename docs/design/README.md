@@ -24,6 +24,8 @@ Netlify builds with `hugo --gc --minify` on Node 18.20.0. Branch deploys add `-b
 
 Sveltia CMS commits to `master`, not `dev` (`backend.branch` in `static/admin/config.yml`). So leaders' CMS edits reach production without passing through `dev`, and `master` can have content that `dev` doesn't. Pull `master` into `dev` before large content changes. This is tracked as #14.
 
+**Rolling back production.** If a publish breaks the live site, the quickest fix is in Netlify: on the site's Deploys tab, open the last good production deploy and choose "Publish deploy" (this needs a login to the Bardon Scouts Netlify team). Then fix the cause with a `git revert` on `master` and push, so the next build doesn't bring the problem back.
+
 ## Content model
 
 **Pages** are Markdown files with YAML front matter in `content/`. Most pages use `type: page` and the `_default/single.html` template. Event pages are `content/<slug>.md`; the other areas have their own folders (`join/`, `leaders/`, `sections/`, `skills/`, `news/`, `recipes/`, `contact/`, `complaints/`, `website-feedback/`, and `hire-the-den/` and `ask-to-join/` for their forms' thanks pages). A folder's `_index.md` is its landing page.
@@ -80,7 +82,7 @@ Add new decisions at the bottom: date, decision, and why. Where the reason wasn'
 
 | Date | Decision | Why |
 |---|---|---|
-| 19 Jul 2026 | Replace Gatsby v4 (from a Netlify CMS starter template) with Hugo (ea5ea57) | Simpler content model with no GraphQL or React, direct Markdown editing, and much faster builds (about 100ms against 30-60 seconds). Plan in `HUGO-CONVERSION-PLAN.md`. |
+| 19 Jul 2026 | Replace Gatsby v4 (from a Netlify CMS starter template) with Hugo (ea5ea57) | Simpler content model with no GraphQL or React, direct Markdown editing, and much faster builds (about 100ms against 30-60 seconds). Plan in `docs/archive/HUGO-CONVERSION-PLAN.md`. |
 | 19 Jul 2026 | Build a custom theme on Bulma rather than use an off-the-shelf Hugo theme | Keep the existing design and branding, and limit migration risk. |
 | 19 Jul 2026 | Use Netlify's `_redirects` for old URLs, not only Hugo aliases | True 301 redirects, which search engines follow better. |
 | 19 Jul 2026 | Rename the blog to News | Fits a Scout group better than "blog". |
