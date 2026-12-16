@@ -8,11 +8,19 @@ image: /img/knightmoves.jpg
 
 KnightMoves is Brisbane North Region's overnight navigation event for Scouts and Venturer Scouts. Patrols navigate through the bush at night with map and compass, finding 25 route markers and completing challenges at themed activity bases to earn points. Around 250 Scouts and Venturer Scouts from across the region take part each year.
 
+## KnightMoves 2027: Antarctic Knights
+
+Calling all Knights! This is an urgent cry for aid to all those who are ready to steel themselves against the icy cold and venture forth to the South Pole!
+
+The 2027 adventure is a patrol based night navigation and orienteering course through the bush, between challenge bases.
+
+<a href="/img/knightmoves-2027-flyer.jpg"><img src="/img/knightmoves-2027-flyer.jpg" alt="KnightMoves 2027 flyer: Antarctic Knights, 24th and 25th of July 2027" width="400" height="566" loading="lazy"></a>
+
 ## Event Details
 
-**When:** Late July or early August (annually)\
+**When:** Saturday 24 to Sunday 25 July 2027\
 **Duration:** Saturday afternoon to Sunday morning\
-**Where:** A Scouts Queensland campsite, changing each year (recent years: Karingal 2025, Murrenbong 2024, Tyamolum 2023)\
+**Where:** To be announced in the new year. The campsite changes each year (recent years: Karingal 2025, Murrenbong 2024, Tyamolum 2023)\
 **Who:** Scouts and Venturer Scouts
 
 ## How It Works

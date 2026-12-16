@@ -69,7 +69,7 @@ The Bardon State School Mayfair is the school's main fundraiser. Held each June,
 ---
 
 ### [KnightMoves](/knightmoves/)
-**When:** Late July or early August (annually)\
+**When:** Saturday 24 to Sunday 25 July 2027\
 **Who:** Scouts and Venturer Scouts
 
 KnightMoves is Brisbane North Region's overnight navigation event. Patrols navigate through the bush at night with map and compass, finding 25 route markers and completing activity bases to earn points.
