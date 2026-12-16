@@ -11,15 +11,15 @@ type: sections
 
 Venturer Scouts participate in these annual events and activities:
 
-- **[ANZAC Day March](/anzac-day-march/)**
+- **[ANZAC Day March](/anzac-day-march/)**, April
 - **[Australian Jamboree 2028 (AJ2028)](/aj2028/)**
-- **[Bardon Mayfair](/bardon-mayfair/)**
-- **[Clean Up Australia Day](/clean-up-australia-day/)**
+- **[Bardon Mayfair](/bardon-mayfair/)**, June
+- **[Clean Up Australia Day](/clean-up-australia-day/)**, March
 - **[Fair on the Green](/fair-on-the-green/)**
 - **[Fishing](/fishing/)**
-- **[Group Camp](/group-camp/)**
-- **[KnightMoves](/knightmoves/)**
-- **[Overnight Hikes](/overnight-hikes/)**
+- **[Group Camp](/group-camp/)**, October
+- **[KnightMoves](/knightmoves/)**, July or August
+- **[Overnight Hikes](/overnight-hikes/)**, April to September
 - **[Pizza and Paddle](/pizza-and-paddle/)**
 - **[Rock Climbing](/rock-climbing/)**
 
