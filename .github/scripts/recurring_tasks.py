@@ -99,6 +99,7 @@ COMMENTS_READ = 30
 LATEST_COMMENTS_QUERY = ("query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo)"
                          "{issue(number:$n){comments(last:%d){nodes{body}}}}}" % COMMENTS_READ)
 STAGE_FIELD = "Stage"
+DEFAULT_PRIORITY = "Medium"  # a new issue's Priority, where PRIORITY_FIELD_ID is given (#680)
 WORK_STAGE = "Build"
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 QUARTER_MONTHS = (1, 4, 7, 10)
@@ -201,10 +202,11 @@ def run_gh(args):
 class GitHub:
     """The issue actions the script needs, through the gh CLI."""
 
-    def __init__(self, gh=run_gh, dry_run=False, field_id=None):
+    def __init__(self, gh=run_gh, dry_run=False, field_id=None, priority_id=None):
         self.gh = gh
         self.dry_run = dry_run
         self.field_id = field_id  # the Stage field's id, for an issue with no Stage yet
+        self.priority_id = priority_id  # the Priority field's id, for a new issue's default
 
     def recurring_issues(self):
         out = self.gh(["issue", "list", "--state", "all", "--label", LABEL, "--limit", "1000",
@@ -261,6 +263,20 @@ class GitHub:
                      "-F", f"issue_field_values[][field_id]={field_id}",
                      "-f", f"issue_field_values[][value]={name}"],
                     f"set Stage on #{number} to {name}" + (f" (was {was})" if was else ""))
+
+    def set_default_priority(self, number):
+        """Give a new issue Priority Medium, so it isn't in Shark's No priority group
+        (lvluplabs_operations#680). Only where PRIORITY_FIELD_ID is given. A failure is warned,
+        not raised: the issue is made, and the queue reads no priority as Medium."""
+        if not self.priority_id:
+            return
+        try:
+            self.change(["api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/issue-field-values",
+                         "-F", f"issue_field_values[][field_id]={self.priority_id}",
+                         "-f", f"issue_field_values[][value]={DEFAULT_PRIORITY}"],
+                        f"set Priority on #{number} to {DEFAULT_PRIORITY}")
+        except RuntimeError as error:
+            print(f"warning: couldn't set Priority on #{number}: {error}")
 
     def stage(self, number):
         """(field id, stage) for the issue's Stage, or None if it has none.
@@ -361,9 +377,13 @@ def handle(task, day, issues, github):
         for label in labels:
             args += ["--label", label]
         out = github.change(args, f"create issue for '{task['id']}'")
+        found = re.search(r"/issues/(\d+)", out or "")
+        if found:
+            github.set_default_priority(found.group(1))
+        elif github.dry_run:
+            github.set_default_priority("(new)")
         if target != WORK_STAGE:
             # An empty Stage reads as Build, so only another stage is set
-            found = re.search(r"/issues/(\d+)", out or "")
             if found:
                 github.set_stage(found.group(1), github.field_id, target)
             elif github.dry_run:
@@ -581,7 +601,8 @@ def main(argv=None):
     day = (datetime.date.fromisoformat(args.date) if args.date
            else datetime.datetime.now(BRISBANE).date())
     tasks = load_tasks(args.tasks)
-    github = GitHub(dry_run=args.dry_run, field_id=os.environ.get("STAGE_FIELD_ID") or None)
+    github = GitHub(dry_run=args.dry_run, field_id=os.environ.get("STAGE_FIELD_ID") or None,
+                    priority_id=os.environ.get("PRIORITY_FIELD_ID") or None)
     print(f"{len(tasks)} recurring task(s), today is {day.isoformat()} (Brisbane)")
     if not tasks:
         return 0
