@@ -83,6 +83,9 @@ ROLE_LABELS = {"designer": DESIGN_LABEL, "test-manager": "testing", "change-mana
 DEFAULT_ROLES = ["app-builder"]
 CONFIG_FILE = os.path.join(".claude", "lvlup-workflow.json")
 DEFAULT_DAYS = 7
+# The newest issues read. A list that reaches it may leave older ones out, so the run then fails,
+# to be noticed (lvlup-labs/lvluplabs_operations#715)
+ISSUE_LIMIT = 1000
 BRISBANE = datetime.timezone(datetime.timedelta(hours=10))
 MARKER = "<!-- lvlup-workflow: stuck issues -->"
 # The record queue.py wait ends its comment with, and the mark that ends every comment Claude posts
@@ -113,7 +116,7 @@ class GitHub:
         self.dry_run = dry_run
 
     def open_issues(self):
-        return json.loads(self.gh(["issue", "list", "--state", "open", "--limit", "1000",
+        return json.loads(self.gh(["issue", "list", "--state", "open", "--limit", str(ISSUE_LIMIT),
                                    "--json", "number,title,labels,assignees,updatedAt"]) or "[]")
 
     def field_values(self, number):
@@ -475,7 +478,11 @@ def main(argv=None, now=None, github=None):
             result = "failed"
         results[result] = results.get(result, 0) + 1
     print("Totals: " + (", ".join(f"{kind} {n}" for kind, n in sorted(results.items())) or "no open issues"))
-    return 1 if results.get("failed") else 0
+    cut_off = len(issues) >= ISSUE_LIMIT
+    if cut_off:
+        print(f"Failed: only the newest {ISSUE_LIMIT} open issues were checked, so older ones may be left out. "
+              "Raise ISSUE_LIMIT in the plugin's stuck_issues.py.")
+    return 1 if results.get("failed") or cut_off else 0
 
 
 if __name__ == "__main__":

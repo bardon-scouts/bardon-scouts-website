@@ -61,6 +61,7 @@ BRISBANE = datetime.timezone(datetime.timedelta(hours=10))  # no daylight saving
 WAIT_SECONDS = 60
 WAIT_INTERVAL = 3
 LABEL = "recurring"
+ISSUE_LIMIT = 1000  # the most GitHub's search gives, which gh uses for a list by label: more is no help
 OVERDUE_LABEL = "overdue"
 OVERDUE_COLOUR = "B60205"
 OVERDUE_DESCRIPTION = "Past its target date, or a recurring task not done on time"
@@ -209,9 +210,15 @@ class GitHub:
         self.priority_id = priority_id  # the Priority field's id, for a new issue's default
 
     def recurring_issues(self):
-        out = self.gh(["issue", "list", "--state", "all", "--label", LABEL, "--limit", "1000",
-                       "--json", "number,title,state,body,labels,createdAt,closedAt"])
-        return json.loads(out)
+        """Every recurring issue. Fails where the list may be cut off, as a task whose issue was left
+        out would get a second one (lvlup-labs/lvluplabs_operations#715)."""
+        issues = json.loads(self.gh(["issue", "list", "--state", "all", "--label", LABEL, "--limit", str(ISSUE_LIMIT),
+                                     "--json", "number,title,state,body,labels,createdAt,closedAt"]))
+        if len(issues) >= ISSUE_LIMIT:
+            raise RuntimeError(f"only the newest {ISSUE_LIMIT} {LABEL} issues were read, so older ones may be left "
+                               f"out. GitHub gives no more, so take the {LABEL} label off closed issues whose task "
+                               "is no longer in the task list.")
+        return issues
 
     def occurrence(self, issue, task, today):
         """(opened, notified) for the issue's current occurrence, or None if its comments can't
