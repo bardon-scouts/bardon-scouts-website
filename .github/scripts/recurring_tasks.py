@@ -32,7 +32,9 @@ Question, Design review, Build review (Review before lvlup-labs/lvluplabs_operat
 needs-review or needs-design-review label). The label comes off once it's done, and
 a reopened issue starts without it. A notice already posted for the occurrence (found by its
 mark) isn't posted again. A paused project (`paused` in .claude/lvlup-workflow.json) is
-reported as paused, not overdue. A check that fails is reported and the others still run; the
+reported as paused, not overdue. Nor is an approved release waiting for its project's release time
+(`release_time` in the same file as pushed to the working branch, lvlup-labs/lvluplabs_operations#732),
+until a day after the first night it could have gone out. A check that fails is reported and the others still run; the
 run then exits with an error.
 
 A task's `stage` (such as Question, for a task that goes to the owner first,
@@ -99,6 +101,7 @@ DEFAULT_NOTIFY = ["anthoneyrimmer"]
 COMMENTS_READ = 30
 LATEST_COMMENTS_QUERY = ("query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo)"
                          "{issue(number:$n){comments(last:%d){nodes{body}}}}}" % COMMENTS_READ)
+APPROVAL_QUERY = LATEST_COMMENTS_QUERY.replace("nodes{body}", "nodes{body createdAt author{login}}")
 STAGE_FIELD = "Stage"
 DEFAULT_PRIORITY = "Medium"  # a new issue's Priority, where PRIORITY_FIELD_ID is given (#680)
 WORK_STAGE = "Build"
@@ -109,6 +112,14 @@ QUARTER_MONTHS = (1, 4, 7, 10)
 # (lvlup-labs/lvluplabs_operations#410). Both are the same as queue.py's.
 CLAUDE_MARK = "<!-- lvlup-workflow: posted by Claude -->"
 DUE_AGAIN = "Due again on"
+# An approved release held for its release time (lvlup-labs/lvluplabs_operations#732). The rule is the
+# plugin's release_time.py, which isn't in the projects: this is only the part the overdue check needs
+RELEASE_TASK = "weekly-release"
+CLAUDE_LOGIN = "lvluplabspty"  # the same as queue.py's
+RELEASE_HANDOVER = re.compile(r"^\s*\*\*Ready for your approval\.?\**\s*Release\b", re.I)
+PUBLISH_NOW = re.compile(r"(?:^|[\s,.;:&(-]+)(?:and\s+)?(?:please\s+)?publish\s+(?:it\s+)?now(?:,?\s+please)?[\s.!)]*$", re.I)
+APPROVED = re.compile(r"^\s*(?:i\s+)?approved?(?:,?\s+(?:release\s+)?v[\d.]+)?\s*[.!]*\s*$", re.I)
+WORKING_BRANCH = re.compile(r"Working branch:\s*`([^`]+)`")  # in CLAUDE.md, as the plugin's branch.py reads it
 
 
 def marker(task_id):
@@ -257,6 +268,46 @@ class GitHub:
                 if due and (opened is None or due > opened):
                     opened = due
         return (opened, notified) if opened else None
+
+    def approved_on(self, issue):
+        """The day (Brisbane) the owner last approved the release handed over on the issue, or None
+        where it isn't approved: their latest comment since the hand-over is only "approved", with
+        "publish now" allowed with it or after it."""
+        out = self.gh(["api", "graphql", "-f", "query=" + APPROVAL_QUERY,
+                       "-F", "owner={owner}", "-F", "repo={repo}", "-F", f"n={issue['number']}"])
+        nodes = json.loads(out)["data"]["repository"]["issue"]["comments"]["nodes"]
+        said = None  # the person's comments since the latest hand-over; None before one
+        for node in nodes:
+            body = node.get("body") or ""
+            claudes = (body.rstrip().endswith(CLAUDE_MARK)
+                       or ((node.get("author") or {}).get("login") or "").lower() == CLAUDE_LOGIN)
+            if claudes:
+                if RELEASE_HANDOVER.search(body):
+                    said = []
+                elif body.startswith(DUE_AGAIN):
+                    said = None  # a new occurrence
+                continue
+            text = "\n".join(row for row in body.splitlines() if row.strip().lower() != "/build").strip()
+            if said is not None and text:
+                said.append((text, node["createdAt"]))
+        for text, at in reversed(said or []):
+            rest = PUBLISH_NOW.sub("", text).strip()
+            if rest != text and not rest:
+                continue  # "publish now" on its own adds to the comment before it
+            return brisbane_date(at) if APPROVED.match(rest) else None
+        return None
+
+    def release_day(self, branch):
+        """The weekday (Monday 0) of the project's release_time, read from its settings as pushed to the
+        working branch: this run's own copy is the default branch's, which can be a release behind.
+        None where there's none, or it can't be read."""
+        try:
+            config = json.loads(self.gh(["api", "repos/{owner}/{repo}/contents/.claude/lvlup-workflow.json"
+                                         + (f"?ref={branch}" if branch else ""),
+                                         "-H", "Accept: application/vnd.github.raw+json"]))
+            return WEEKDAYS.index(str(config["release_time"]["day"]).strip().lower())
+        except (RuntimeError, ValueError, KeyError, TypeError):
+            return None
 
     def change(self, args, summary):
         """Make the change (only print it in a dry run). Returns gh's output, None in a dry run."""
@@ -497,7 +548,31 @@ def overdue_comment(task, due, latest, stage, repo, role, notify):
     ])
 
 
-def check_overdue(task, today, issues, github, repo="this repository", roles=None, notify=None, paused=False):
+def release_waits_until(due, approved, weekday):
+    """The first day an approved release could go out: the release day on or after the day it was due,
+    or the day it was approved where that's later."""
+    return max(due + datetime.timedelta(days=(weekday - due.weekday()) % 7), approved)
+
+
+def release_waiting(task, issue, today, github, branch):
+    """True for an approved release that's waiting for its release time: not overdue until a day after
+    the first day it could go out has passed, as one missed that night goes out the next."""
+    if task["id"] != RELEASE_TASK:
+        return False
+    weekday = github.release_day(branch)
+    if weekday is None:
+        return False
+    try:
+        approved = github.approved_on(issue)
+    except (RuntimeError, ValueError, KeyError, TypeError) as error:
+        print(f"warning: couldn't read the approval on #{issue['number']}: {error}")
+        return False
+    found = github.occurrence(issue, task, today) if approved else None
+    return bool(found) and today <= release_waits_until(found[0], approved, weekday) + datetime.timedelta(days=1)
+
+
+def check_overdue(task, today, issues, github, repo="this repository", roles=None, notify=None, paused=False,
+                  branch=None):
     """Check one task was done on time. Returns what was found. Only issues that were open before
     today's run are read, so an issue this run created or reopened isn't checked. In a paused
     project, labels still come off done tasks, but no notice is given."""
@@ -532,6 +607,11 @@ def check_overdue(task, today, issues, github, repo="this repository", roles=Non
             github.change(["issue", "edit", number, "--remove-label", OVERDUE_LABEL],
                           f"take {OVERDUE_LABEL} off #{number} (waiting)")
         return "waiting"
+    if release_waiting(task, issue, today, github, branch):
+        if labelled:
+            github.change(["issue", "edit", number, "--remove-label", OVERDUE_LABEL],
+                          f"take {OVERDUE_LABEL} off #{number} (approved, waiting for its release time)")
+        return "waiting for its release time"
     if labelled:
         return "still overdue"  # notified once already
     if paused:
@@ -570,6 +650,23 @@ def project_settings(path):
     roles = [{"builder": "app-builder"}.get(r.strip().lower(), r.strip().lower())
              for r in roles if isinstance(r, str) and r.strip()]
     return roles or list(DEFAULT_ROLES), config.get("paused") or None
+
+
+def working_branch(config_path):
+    """The project's working branch, from CLAUDE.md or `branches` in its settings, or None for the
+    default branch."""
+    try:
+        with open("CLAUDE.md", encoding="utf-8") as f:
+            match = WORKING_BRANCH.search(f.read())
+        if match:
+            return match.group(1)
+    except OSError:
+        pass
+    try:
+        with open(config_path, encoding="utf-8") as f:
+            return str(json.load(f)["branches"][0])
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
 
 
 def load_notify(path):
@@ -635,10 +732,12 @@ def main(argv=None):
         print(f"project paused ({paused}): its tasks are paused, not overdue")
     repo = args.repo or os.environ.get("GH_REPO") or "this repository"
     notify = load_notify(args.tasks)
+    branch = working_branch(args.config)
     found = {}
     for task in tasks:
         try:
-            result = check_overdue(task, day, issues, github, repo, roles, notify, paused=bool(paused))
+            result = check_overdue(task, day, issues, github, repo, roles, notify, paused=bool(paused),
+                                   branch=branch)
         except RuntimeError as error:
             # Check the other tasks, then fail the run so its failure email is sent
             print(f"error: checking '{task['id']}' failed: {error}")
