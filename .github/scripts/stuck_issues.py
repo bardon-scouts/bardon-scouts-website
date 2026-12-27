@@ -79,7 +79,8 @@ LABEL_STAGES = {DESIGN_REVIEW_LABEL: DESIGN_REVIEW, REVIEW_LABEL: REVIEW, "triag
 # As queue.py: the working stage each role takes (any other role takes Build), and the roles
 # that take only their stage's issues with a label
 ROLE_STAGES = {"tester": TEST}
-ROLE_LABELS = {"designer": DESIGN_LABEL, "test-manager": "testing", "change-manager": "user-docs"}
+ROLE_LABELS = {"designer": DESIGN_LABEL, "test-manager": "testing", "change-manager": "user-docs",
+               "researcher": "research"}
 DEFAULT_ROLES = ["app-builder"]
 CONFIG_FILE = os.path.join(".claude", "lvlup-workflow.json")
 DEFAULT_DAYS = 7
@@ -268,7 +269,8 @@ def role_for(stage, roles, labels=()):
     else the project's first role."""
     def stage_of_role(role):
         return ROLE_STAGES.get(role, BUILD)
-    labelled = next((r for r in roles if r in ROLE_LABELS and ROLE_LABELS[r] in labels
+    by_label = sorted(roles, key=lambda r: r != "researcher")  # as queue.py: the Researcher first
+    labelled = next((r for r in by_label if r in ROLE_LABELS and ROLE_LABELS[r] in labels
                      and stage_of_role(r) == stage), None)
     if labelled:
         return labelled

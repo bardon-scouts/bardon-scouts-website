@@ -90,7 +90,8 @@ DESIGN_REVIEW_LABEL = "needs-design-review"
 MANUAL_LABEL = "manual"
 CONFIG_FILE = os.path.join(".claude", "lvlup-workflow.json")
 # As queue.py: a role with its own label takes the Build issues with that label
-ROLE_LABELS = {"designer": "design", "test-manager": "testing", "change-manager": "user-docs"}
+ROLE_LABELS = {"designer": "design", "test-manager": "testing", "change-manager": "user-docs",
+               "researcher": "research"}
 ROLE_STAGES = {"tester": "Test"}
 DEFAULT_ROLES = ["app-builder"]
 OVERDUE_MARK = "<!-- recurring-task-overdue -->"
@@ -518,7 +519,8 @@ def role_for(labels, roles):
     """The role that owns a task's issue at Build, by queue.py's rule, or a person for a manual task."""
     if MANUAL_LABEL in labels:
         return "a person (manual task)"
-    labelled = next((r for r in roles if r in ROLE_LABELS and ROLE_LABELS[r] in labels), None)
+    by_label = sorted(roles, key=lambda r: r != "researcher")  # as queue.py: the Researcher first
+    labelled = next((r for r in by_label if r in ROLE_LABELS and ROLE_LABELS[r] in labels), None)
     if labelled:
         return labelled
     return next((r for r in roles if ROLE_STAGES.get(r, "Build") == "Build" and r not in ROLE_LABELS),
