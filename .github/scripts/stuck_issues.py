@@ -89,12 +89,10 @@ DEFAULT_DAYS = 7
 ISSUE_LIMIT = 1000
 BRISBANE = datetime.timezone(datetime.timedelta(hours=10))
 MARKER = "<!-- lvlup-workflow: stuck issues -->"
-# The record queue.py wait ends its comment with, and the mark that ends every comment Claude posts
-# through queue.py: the same as queue.py's WAITING_FOR_LINE and CLAUDE_MARK
+# The record queue.py wait and Shark's Wait button post: the same as queue.py's WAITING_FOR_LINE
 WAITING_FOR_LINE = re.compile(r"<!-- lvlup-workflow: waiting for check=(\d{4}-\d{2}-\d{2}); (.*?) -->")
-CLAUDE_MARK = "<!-- lvlup-workflow: posted by Claude -->"
-# A comment's author_association for someone with access to the repository: as queue.py's APPROVERS
-APPROVERS = {"OWNER", "MEMBER", "COLLABORATOR"}
+# As comment_commands.py: the repository permissions that let someone change issues
+WRITE_ACCESS = {"admin", "maintain", "write"}
 
 
 def run_gh(args):
@@ -115,6 +113,7 @@ class GitHub:
     def __init__(self, gh=run_gh, dry_run=False):
         self.gh = gh
         self.dry_run = dry_run
+        self.access = {}
 
     def open_issues(self):
         return json.loads(self.gh(["issue", "list", "--state", "open", "--limit", str(ISSUE_LIMIT),
@@ -145,10 +144,23 @@ class GitHub:
         return [line.strip() for line in out.splitlines() if line.strip()]
 
     def comments(self, number):
-        """The issue's comments, oldest first, each {"body", "author_association"}."""
+        """The issue's comments, oldest first, each {"body", "author"} (None for a deleted account)."""
         out = self.gh(["api", f"repos/{{owner}}/{{repo}}/issues/{number}/comments", "--paginate",
-                       "--jq", ".[] | {body, author_association} | @json"])
+                       "--jq", ".[] | {body, author: .user.login} | @json"])
         return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+    def has_write_access(self, user):
+        """True if the user can write to the repository, each user asked for once. An account
+        that doesn't exist is a 404 (one without access reads "none"), and any other failure is raised."""
+        if user not in self.access:
+            try:
+                access = json.loads(self.gh(["api", f"repos/{{owner}}/{{repo}}/collaborators/{user}/permission"]))
+            except RuntimeError as error:
+                if "HTTP 404" not in str(error):
+                    raise
+                access = {}
+            self.access[user] = access.get("permission") in WRITE_ACCESS
+        return self.access[user]
 
     def change(self, args, summary):
         print(("[dry run] " if self.dry_run else "") + summary)
@@ -200,25 +212,22 @@ def waits_on_purpose(issue, fields, today):
     return None
 
 
-def waiting_record(comments):
+def waiting_record(comments, has_access):
     """(what, check date) from the latest record queue.py wait, or Shark's Wait button, posted, or
-    (None, None) where there's none. As queue.py's waiting_record: a comment of Claude's counts, or
-    one by anyone with access to the repository, as Shark posts it from the owner's account without
-    Claude's mark (lvlup-labs/lvluplabs_operations#635). Each comment is {"body", "author_association"}
-    as the REST API gives it, or a body alone, whose author isn't known, so only Claude's mark counts."""
+    (None, None) where there's none. Each comment is {"body", "author"}, and counts where its author
+    can write to the repository (has_access(login)): Claude's account, or the owner's, which Shark posts
+    from (lvlup-labs/lvluplabs_operations#635). Unlike queue.py's, it doesn't go by the comment's
+    author_association: in the workflow's runs the owner's comments didn't count by it, probably as the
+    run's token can't see the organisation's private members (lvlup-labs/lvluplabs_operations#784)."""
     for comment in reversed(comments or []):
-        if isinstance(comment, str):
-            body, association = comment, None
-        else:
-            body, association = comment.get("body") or "", comment.get("author_association")
-        if not (body.rstrip().endswith(CLAUDE_MARK) or association in APPROVERS):
-            continue
+        body, author = comment.get("body") or "", comment.get("author")
         m = WAITING_FOR_LINE.search(body)
-        if m:
-            try:
-                return m.group(2), datetime.date.fromisoformat(m.group(1))
-            except ValueError:
-                return m.group(2), None
+        if not (m and author and has_access(author)):
+            continue
+        try:
+            return m.group(2), datetime.date.fromisoformat(m.group(1))
+        except ValueError:
+            return m.group(2), None
     return None, None
 
 
@@ -384,7 +393,7 @@ def handle(issue, fields, times, now, days, roles, field_id, github, comments=No
         if MANUAL_LABEL in labels:
             print(f"#{number}: manual, left as it is")
             return "waits"
-        waiting = waiting_record((comments or (lambda n: []))(number))
+        waiting = waiting_record((comments or (lambda n: []))(number), github.has_write_access)
         what, check = waiting
         if check and check > today:
             print(f"#{number}: waiting until its check date {check.isoformat()}, left as it is")
